@@ -715,6 +715,53 @@ export function App(props: {
     );
   };
 
+  if (approval) {
+    const isDestructive = approval.tool === "delete_file" || approval.preview.includes("rm -rf") || approval.preview.includes("destructive");
+    const isLight = config.theme === "light";
+    const modalBorderColor = isDestructive ? "red" : "yellow";
+    const titleColor = isDestructive ? "red" : "yellow";
+    const textColor = isLight ? "black" : "white";
+
+    return (
+      <Box width={width} height={rows} alignItems="center" justifyContent="center" flexDirection="column">
+        <Box
+          borderStyle="double"
+          borderColor={modalBorderColor}
+          flexDirection="column"
+          padding={1}
+          width={Math.min(width - 6, 76)}
+        >
+          <Box justifyContent="center" width="100%">
+            <Text color={titleColor} bold>
+              ⚠️ CONFIRMATION REQUIRED
+            </Text>
+          </Box>
+          <Box marginY={1} flexDirection="column">
+            <Text color={textColor}>
+              <Text color="cyan" bold>{approval.agent.toUpperCase()}</Text>
+              <Text> requests permission to execute tool: </Text>
+              <Text color="yellow" bold>{approval.tool}</Text>
+            </Text>
+            <Box borderStyle="single" borderColor="gray" marginY={1} paddingX={1}>
+              <Text color="yellow">{approval.preview.slice(0, 300)}</Text>
+            </Box>
+            {isDestructive && (
+              <Box justifyContent="center" width="100%">
+                <Text color="red" bold>
+                  WARNING: This is a potentially destructive action!
+                </Text>
+              </Box>
+            )}
+          </Box>
+          <Box justifyContent="space-around" marginY={1}>
+            <Text color="green" bold>[Y] Approve / Allow</Text>
+            <Text color="red" bold>[N] Deny / Cancel</Text>
+          </Box>
+        </Box>
+      </Box>
+    );
+  }
+
   if (overlay === "settings") {
     return (
       <Box width={width} height={rows} alignItems="center" justifyContent="center">

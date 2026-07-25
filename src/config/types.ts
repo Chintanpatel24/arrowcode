@@ -79,6 +79,11 @@ export interface ArrowConfig {
   swarm: SwarmConfig;
   /** Global context budget (chars) for main agents */
   contextBudgetChars: number;
+  theme?: "dark" | "light";
+  shellSafetyLevel?: "safe" | "normal" | "low";
+  fileConfirmationPolicy?: "always" | "never" | "destructive";
+  webSearchToggle?: boolean;
+  telemetryOptIn?: boolean;
 }
 
 export interface AgentLogLine {

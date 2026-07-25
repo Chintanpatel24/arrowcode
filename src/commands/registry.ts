@@ -225,6 +225,15 @@ export async function dispatchCommand(
       h.updateConfig({ model: arg });
       return { type: "ok", message: `model set to ${arg}` };
 
+    case "theme": {
+      const next = (arg || "").trim().toLowerCase();
+      if (next === "light" || next === "dark") {
+        h.updateConfig({ theme: next as "light" | "dark" });
+        return { type: "ok", message: `Theme set to ${next}` };
+      }
+      return { type: "ok", message: `Theme: ${h.config.theme || "dark"}` };
+    }
+
     case "yolo": {
       const next = !(ctx.getYolo?.() ?? h.config.autoApprove);
       h.setAutoApprove(next);

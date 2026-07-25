@@ -385,6 +385,11 @@ export function loadConfig(overrides: Partial<ArrowConfig> = {}): ArrowConfig {
     swarm,
     contextBudgetChars:
       overrides.contextBudgetChars ?? file.contextBudgetChars ?? 120_000,
+    theme: overrides.theme ?? file.theme ?? "dark",
+    shellSafetyLevel: overrides.shellSafetyLevel ?? file.shellSafetyLevel ?? "normal",
+    fileConfirmationPolicy: overrides.fileConfirmationPolicy ?? file.fileConfirmationPolicy ?? "destructive",
+    webSearchToggle: overrides.webSearchToggle ?? file.webSearchToggle ?? true,
+    telemetryOptIn: overrides.telemetryOptIn ?? file.telemetryOptIn ?? false,
   };
 }
 
@@ -424,6 +429,11 @@ export function saveSettings(cfg: Partial<ArrowConfig>): void {
     systemExtra: cfg.systemExtra,
     swarm: cfg.swarm,
     contextBudgetChars: cfg.contextBudgetChars,
+    theme: cfg.theme,
+    shellSafetyLevel: cfg.shellSafetyLevel,
+    fileConfirmationPolicy: cfg.fileConfirmationPolicy,
+    webSearchToggle: cfg.webSearchToggle,
+    telemetryOptIn: cfg.telemetryOptIn,
   };
   writeFileSync(SETTINGS_PATH, stringifyYaml(safe), "utf8");
   saveConfig(safe as Partial<ArrowConfig>);
