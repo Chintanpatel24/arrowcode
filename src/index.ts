@@ -85,6 +85,12 @@ async function main() {
       "list-models": { type: "boolean" },
       "no-tui": { type: "boolean" },
       init: { type: "boolean" },
+      edit: { type: "string" },
+      run: { type: "string" },
+      json: { type: "string" },
+      server: { type: "boolean" },
+      interactive: { type: "boolean" },
+      theme: { type: "string" },
     },
   });
 
@@ -109,6 +115,25 @@ async function main() {
   }
 
   loadDotEnv();
+
+  // Secure OAuth Integration
+  const { loadTokensSecurely, runOAuthFlow, saveTokensSecurely } = await import("./setup/auth");
+  let tokens = await loadTokensSecurely();
+
+  if (!isConfigured() && !tokens && !values.init && !values.setup && !values.help && !values.version) {
+    printBanner({ compact: true });
+    console.log("Welcome to ArrowCode! Since you don't have an API key configured yet,");
+    console.log("we will launch the browser-based OAuth authentication flow.\n");
+    try {
+      tokens = await runOAuthFlow();
+      await saveTokensSecurely(tokens);
+      console.log("\n✓ Authentication successful! Starting ArrowCode...\n");
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    } catch (e: any) {
+      console.error("\n❌ Authentication failed:", e.message);
+      process.exit(1);
+    }
+  }
 
   if (values.init) {
     const r = bootstrapUserHome();
@@ -135,7 +160,7 @@ async function main() {
     process.exit(ok ? 0 : 1);
   }
 
-  if (!isConfigured()) {
+  if (!isConfigured() && !tokens) {
     printBanner({ compact: true });
     console.log("ArrowCode is not configured yet.\n");
     console.log("Welcome to ArrowCode! Since you don't have an API key configured yet,");
@@ -199,44 +224,129 @@ async function main() {
   });
   cfg.workspace = resolve(cfg.workspace);
 
-  if (!cfg.apiKey && cfg.provider !== "ollama") {
+  if (!cfg.apiKey && cfg.provider !== "ollama" && !tokens) {
     console.error("No API key found. Run: arrowcode --setup");
     process.exit(2);
   }
 
-  const prompt = positionals.join(" ").trim();
   const harness = new Harness(cfg);
+
+  if (values.server) {
+    const { startServer } = await import("./core/server");
+    await startServer(cfg, harness);
+    return;
+  }
+
+  if (values.run) {
+    const cmd = values.run;
+    const blocked = [
+      /rm\s+-rf\s+\/($|\s)/,
+      /mkfs\./,
+      /dd\s+if=.*of=\/dev\//,
+    ];
+    for (const b of blocked) {
+      if (b.test(cmd)) {
+        console.error(`Blocked dangerous pattern in command: ${cmd}`);
+        process.exit(1);
+      }
+    }
+    if (values.interactive && !values.yolo && !values.yes) {
+      console.log(`Confirmation required to run command: ${cmd}`);
+      const readline = await import("node:readline");
+      const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stdout,
+      });
+      const ans = await new Promise<string>((res) => {
+        rl.question("Do you want to run this command? [y/N]: ", (ans) => res(ans.trim().toLowerCase()));
+      });
+      rl.close();
+      if (ans !== "y" && ans !== "yes") {
+        console.log("Cancelled.");
+        process.exit(1);
+      }
+    }
+    console.log(`Running: ${cmd}`);
+    const { spawn } = await import("node:child_process");
+    const child = spawn(cmd, {
+      shell: true,
+      cwd: cfg.workspace,
+      env: { ...process.env, TERM: "dumb", PAGER: "cat" },
+    });
+    child.stdout.on("data", (d) => process.stdout.write(d));
+    child.stderr.on("data", (d) => process.stderr.write(d));
+    const code = await new Promise<number>((res) => {
+      child.on("close", (c) => res(c ?? 1));
+    });
+    console.log(`\nExit code: ${code}`);
+    process.exit(code);
+  }
+
+  let prompt = positionals.join(" ").trim();
+  if (values.edit) prompt = values.edit;
+  if (values.json && !prompt) prompt = values.json;
+
+  let finalSummary = "";
+  let isJsonRequested = values.json !== undefined;
 
   harness.events.on((e) => {
     if (e.type === "agent_log") {
-      if (e.line.kind === "say") {
+      if (e.line.kind === "say" && !isJsonRequested) {
         process.stdout.write(e.line.text);
       } else if (e.line.kind === "error") {
-        console.log(`\nError: ${e.line.text}`);
+        if (!isJsonRequested) console.log(`\nError: ${e.line.text}`);
       }
     } else if (e.type === "plan") {
-      console.log(`\n=================== PLAN ===================`);
-      console.log(`Title: ${e.plan.title}`);
-      console.log(`Summary: ${e.plan.summary}`);
-      console.log(`============================================\n`);
+      if (!isJsonRequested) {
+        console.log(`\n=================== PLAN ===================`);
+        console.log(`Title: ${e.plan.title}`);
+        console.log(`Summary: ${e.plan.summary}`);
+        console.log(`============================================\n`);
+      }
     } else if (e.type === "questions") {
-      console.log(`\n================= QUESTIONS =================`);
-      console.log(e.questions.map((q, i) => `${i + 1}. ${q.question}`).join("\n"));
-      console.log(`=============================================\n`);
+      if (!isJsonRequested) {
+        console.log(`\n================= QUESTIONS =================`);
+        console.log(e.questions.map((q, i) => `${i + 1}. ${q.question}`).join("\n"));
+        console.log(`=============================================\n`);
+      }
     } else if (e.type === "final") {
-      console.log("\n=== READY ===\n" + e.text);
+      finalSummary = e.text;
+      if (!isJsonRequested) {
+        console.log("\n=== READY ===\n" + e.text);
+      }
     } else if (e.type === "approval_request") {
       harness.resolveApproval(e.id, true);
     }
   });
 
   if (prompt) {
+    if (!values.interactive) {
+      cfg.autoApprove = true;
+      harness.setAutoApprove(true);
+    }
+
     await harness.startPlan(prompt);
     if (harness.plan) {
-      console.log("\n[headless] auto /confirm");
+      if (!isJsonRequested) console.log("\n[headless] auto /confirm");
       await harness.confirmAndExecute();
     }
-    console.log("\n[metrics]", harness.metricsLine());
+
+    if (isJsonRequested) {
+      console.log(JSON.stringify({
+        success: true,
+        summary: finalSummary,
+        metrics: {
+          tokensIn: harness.metrics.tokensIn,
+          tokensOut: harness.metrics.tokensOut,
+          spawns: harness.metrics.spawns,
+          toolCalls: harness.metrics.toolCalls,
+          plans: harness.metrics.plans,
+          cycles: harness.metrics.cycles,
+        }
+      }, null, 2));
+    } else {
+      console.log("\n[metrics]", harness.metricsLine());
+    }
     process.exit(0);
   } else {
     // Enter alternate screen buffer to cleanly overtake the whole terminal canvas

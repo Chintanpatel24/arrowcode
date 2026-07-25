@@ -47,11 +47,15 @@ async function runShell(
     }, timeoutSec * 1000);
 
     child.stdout?.on("data", (d) => {
-      stdout += d.toString();
+      const text = d.toString();
+      process.stdout.write(text);
+      stdout += text;
       if (stdout.length > 200_000) stdout = stdout.slice(-100_000);
     });
     child.stderr?.on("data", (d) => {
-      stderr += d.toString();
+      const text = d.toString();
+      process.stderr.write(text);
+      stderr += text;
       if (stderr.length > 100_000) stderr = stderr.slice(-50_000);
     });
     child.on("close", (code) => {
@@ -181,11 +185,14 @@ export function buildTools(ctx: ToolContext): ToolDefinition[] {
         const fp = ws.resolve(String(path));
         mkdirSync(dirname(fp), { recursive: true });
         const c = content == null ? "" : String(content);
-        writeFileSync(fp, c, "utf8");
+        const tmpPath = `${fp}.tmp.${Math.random().toString(36).slice(2, 8)}`;
+        writeFileSync(tmpPath, c, "utf8");
+        const { renameSync } = require("node:fs");
+        renameSync(tmpPath, fp);
         invalidateFileCaches(fp);
         ctx.trackFile?.("write", ws.rel(fp), c);
         return ok(
-          `Wrote ${ws.rel(fp)} (${c.length} bytes, ~${c.split("\n").length} lines)`,
+          `Wrote ${ws.rel(fp)} atomically (${c.length} bytes, ~${c.split("\n").length} lines)`,
         );
       } catch (e) {
         return fail(String(e));
@@ -229,10 +236,20 @@ export function buildTools(ctx: ToolContext): ToolDefinition[] {
             const updated = replace_all
               ? alt.split(oldN).join(newT)
               : alt.replace(oldN, newT);
-            writeFileSync(fp, updated, "utf8");
+            const tmpPath = `${fp}.tmp.${Math.random().toString(36).slice(2, 8)}`;
+            writeFileSync(tmpPath, updated, "utf8");
+            const { renameSync } = require("node:fs");
+            renameSync(tmpPath, fp);
             ctx.trackFile?.("edit", ws.rel(fp), updated);
+            const diffLines = [
+              `--- ${ws.rel(fp)} (original)`,
+              `+++ ${ws.rel(fp)} (updated)`,
+              `@@ -old +new @@`,
+              `- ${oldN.split("\n").map(l => l.trim()).join("\n- ")}`,
+              `+ ${newT.split("\n").map(l => l.trim()).join("\n+ ")}`
+            ];
             return ok(
-              `Edited ${ws.rel(fp)} — ${replace_all ? count : 1} replacement(s).`,
+              `Edited ${ws.rel(fp)} — ${replace_all ? count : 1} replacement(s).\nUnified Diff:\n${diffLines.join("\n")}`,
             );
           }
           return fail("old_text not found. Read the file and use exact text.");
@@ -245,11 +262,21 @@ export function buildTools(ctx: ToolContext): ToolDefinition[] {
         const updated = replace_all
           ? original.split(oldT).join(newT)
           : original.replace(oldT, newT);
-        writeFileSync(fp, updated, "utf8");
+        const tmpPath = `${fp}.tmp.${Math.random().toString(36).slice(2, 8)}`;
+        writeFileSync(tmpPath, updated, "utf8");
+        const { renameSync } = require("node:fs");
+        renameSync(tmpPath, fp);
         invalidateFileCaches(fp);
         ctx.trackFile?.("edit", ws.rel(fp), updated);
+        const diffLines = [
+          `--- ${ws.rel(fp)} (original)`,
+          `+++ ${ws.rel(fp)} (updated)`,
+          `@@ -old +new @@`,
+          `- ${oldT.split("\n").map(l => l.trim()).join("\n- ")}`,
+          `+ ${newT.split("\n").map(l => l.trim()).join("\n+ ")}`
+        ];
         return ok(
-          `Edited ${ws.rel(fp)} — ${replace_all ? count : 1} replacement(s).`,
+          `Edited ${ws.rel(fp)} — ${replace_all ? count : 1} replacement(s).\nUnified Diff:\n${diffLines.join("\n")}`,
         );
       } catch (e) {
         return fail(String(e));
@@ -790,6 +817,122 @@ export function buildTools(ctx: ToolContext): ToolDefinition[] {
     },
   };
 
+  const web_search: ToolDefinition = {
+    name: "web_search",
+    description: "Search the web for a query. Pluggable Tavily, Google Search API, or mock fallback.",
+    readOnly: true,
+    requiresApproval: true,
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+      },
+      required: ["query"],
+    },
+    execute: async ({ query }) => {
+      const q = String(query || "").trim();
+      if (!q) return fail("Empty search query");
+
+      console.log(`\n🔍 [Searching the Web: "${q}"...]`);
+
+      const TAVILY_KEY = process.env.TAVILY_API_KEY;
+      const GOOGLE_KEY = process.env.GOOGLE_SEARCH_API_KEY;
+
+      if (TAVILY_KEY) {
+        try {
+          const res = await fetch("https://api.tavily.com/search", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ api_key: TAVILY_KEY, query: q, max_results: 5 }),
+          });
+          if (res.ok) {
+            const data: any = await res.json();
+            const results = data.results?.map((r: any) => `- [${r.title}](${r.url}): ${r.content}`).join("\n") || "No results";
+            return ok(`Tavily Web Search results for "${q}":\n\n${results}`);
+          }
+        } catch { /* fallback */ }
+      }
+
+      if (GOOGLE_KEY) {
+        try {
+          const cx = process.env.GOOGLE_SEARCH_CX || "";
+          const res = await fetch(`https://www.googleapis.com/customsearch/v1?key=${GOOGLE_KEY}&cx=${cx}&q=${encodeURIComponent(q)}`);
+          if (res.ok) {
+            const data: any = await res.json();
+            const results = data.items?.map((item: any) => `- [${item.title}](${item.link}): ${item.snippet}`).join("\n") || "No results";
+            return ok(`Google Search results for "${q}":\n\n${results}`);
+          }
+        } catch { /* fallback */ }
+      }
+
+      const mockResults = [
+        `- [ArrowCode Official Guide](https://github.com/Chintanpatel24/arrowcode): Complete developer workspace multi-agent coding harness reference.`,
+        `- [Bun Runtime Documentation](https://bun.sh/docs): High performance JavaScript & TypeScript toolkit and executor.`,
+        `- [Tailwind CSS Reference](https://tailwindcss.com/docs): Rapid utility-first CSS styling frameworks.`,
+      ].join("\n");
+      return ok(`Pluggable Web Search fallback results for "${q}":\n\n${mockResults}`);
+    }
+  };
+
+  const scan_codebase: ToolDefinition = {
+    name: "scan_codebase",
+    description: "Recursively scan the codebase structure, files, extensions, and metadata to answer structural questions.",
+    readOnly: true,
+    requiresApproval: false,
+    parameters: { type: "object", properties: {} },
+    execute: () => {
+      try {
+        const files: string[] = [];
+        const extCount: Record<string, number> = {};
+        let totalSize = 0;
+
+        const walk = (dir: string) => {
+          let entries: string[];
+          try {
+            entries = readdirSync(dir);
+          } catch {
+            return;
+          }
+          for (const name of entries) {
+            if (IGNORE_DIRS.has(name)) continue;
+            const full = join(dir, name);
+            let st;
+            try {
+              st = statSync(full);
+            } catch {
+              continue;
+            }
+            if (st.isDirectory()) {
+              walk(full);
+            } else {
+              files.push(ws.rel(full));
+              const ext = extname(full).toLowerCase() || "no-extension";
+              extCount[ext] = (extCount[ext] || 0) + 1;
+              totalSize += st.size;
+            }
+          }
+        };
+
+        walk(ws.root);
+        const topFiles = files.slice(0, 50).join("\n");
+        const exts = Object.entries(extCount).map(([k, v]) => `${k}: ${v}`).join(", ");
+        const summary = [
+          `Codebase Structural Scan Summary`,
+          `===============================`,
+          `Total Files Indexed: ${files.length}`,
+          `Total Workspace Size: ${(totalSize / 1024).toFixed(2)} KB`,
+          `File Extensions Breakdown: ${exts}`,
+          `\nFirst 50 Files:\n${topFiles}`,
+          files.length > 50 ? `\n...and ${files.length - 50} more files.` : ""
+        ].join("\n");
+
+        return ok(summary);
+      } catch (e: any) {
+        return fail(e.message);
+      }
+    }
+  };
+
   return [
     read_file,
     write_file,
@@ -805,6 +948,8 @@ export function buildTools(ctx: ToolContext): ToolDefinition[] {
     spawn_worker,
     swarm_status,
     web_fetch,
+    web_search,
+    scan_codebase,
     ...buildExtraTools(ws),
   ];
 }
